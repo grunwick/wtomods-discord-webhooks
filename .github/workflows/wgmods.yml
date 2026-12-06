@@ -99,13 +99,26 @@ jobs:
                       response = page.goto(url, wait_until="domcontentloaded", timeout=25000)
                       if not response or not response.ok:
                           raise ValueError("Stránka se nenačetla")
-                      page.get_by_text("MOD VERSION:", exact=True).first.wait_for(timeout=20000)
+                      reject_cookies = page.locator("#onetrust-reject-all-handler")
+                      try:
+                          reject_cookies.click(timeout=3500)
+                      except Error:
+                          pass
+                      page.wait_for_function(
+                          """() => {
+                              const text = document.querySelector('#app')?.innerText || '';
+                              const lines = text.split(String.fromCharCode(10));
+                              return lines.some(line => /^mod version:/i.test(line.trim()))
+                                  && lines.some(line => /^updated:/i.test(line.trim()));
+                          }""",
+                          timeout=30000,
+                      )
                       title = page.locator("#app h1").first.inner_text(timeout=5000).strip()
                       body = page.locator("#app").inner_text(timeout=5000)
                       current = [field(body, "MOD VERSION"), field(body, "UPDATED")]
                       print(f"{title} | Verze {current[0]} | Aktualizace {current[1]}")
-                  except (Error, ValueError):
-                      print(f"Nepodařilo se přečíst verzi a datum: {url}")
+                  except (Error, ValueError) as error:
+                      print(f"Nepodařilo se přečíst verzi a datum: {url} ({str(error).splitlines()[0]})")
                       failed = True
                       continue
                   previous = state.get(url)
