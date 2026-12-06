@@ -33,6 +33,7 @@ jobs:
           # Přidej další přímé odkazy z WGMods na samostatné řádky.
           urls = [
               "https://wgmods.net/7413/",
+              "https://wgmods.net/5251/",
           ]
           webhook = os.environ.get("DISCORD_WEBHOOK_URL", "")
           if not re.fullmatch(r"https://discord\.com/api/webhooks/\d+/[\w-]+/?", webhook):
