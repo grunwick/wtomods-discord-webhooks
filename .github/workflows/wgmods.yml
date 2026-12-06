@@ -3,6 +3,11 @@ on:
   schedule:
     - cron: '17 */2 * * *'
   workflow_dispatch:
+    inputs:
+      test_discord:
+        description: Poslat zkušební zprávu na Discord
+        type: boolean
+        default: false
 permissions:
   contents: write
 concurrency:
@@ -12,11 +17,44 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
+      - name: Send Discord test
+        if: inputs.test_discord == true
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import re
+          from urllib.error import URLError
+          from urllib.request import Request, urlopen
+
+          webhook = os.environ.get("DISCORD_WEBHOOK_URL", "")
+          if not re.fullmatch(r"https://discord\.com/api/webhooks/\d+/[\w-]+/?", webhook):
+              raise SystemExit("V GitHub Secrets nastav DISCORD_WEBHOOK_URL.")
+          payload = json.dumps({
+              "content": "✅ Test hlídače WGMods. Discord webhook funguje!\n"
+                         "Ukázka sledovaného modu: Responsive Reticle\n"
+                         "https://wgmods.net/7413/",
+              "allowed_mentions": {"parse": []},
+          }).encode()
+          try:
+              with urlopen(Request(webhook, data=payload, headers={
+                  "Content-Type": "application/json",
+                  "User-Agent": "WGModsMonitor/1.0",
+              }), timeout=20):
+                  print("Test odeslán na Discord.")
+          except (URLError, TimeoutError):
+              raise SystemExit("Discord testovací zprávu nepřijal.") from None
+          PY
       - uses: actions/checkout@v4
-      - run: |
+        if: inputs.test_discord != true
+      - if: inputs.test_discord != true
+        run: |
           python -m pip install playwright
           python -m playwright install --with-deps chromium
       - name: Check WGMods
+        if: inputs.test_discord != true
         id: monitor
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
@@ -99,6 +137,7 @@ jobs:
               print(f"failed={str(failed).lower()}", file=output)
           PY
       - name: Save known versions
+        if: inputs.test_discord != true
         run: |
           if [ -f .wgmods-state.json ]; then
             git config user.name "github-actions[bot]"
