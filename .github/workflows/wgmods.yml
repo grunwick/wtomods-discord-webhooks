@@ -1,0 +1,113 @@
+name: WGMods Discord
+on:
+  schedule:
+    - cron: '17 */2 * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: wgmods-monitor
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          python -m pip install playwright
+          python -m playwright install --with-deps chromium
+      - name: Check WGMods
+        id: monitor
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+          from urllib.request import Request, urlopen
+          from urllib.error import URLError
+          from playwright.sync_api import sync_playwright, Error
+
+          # Přidej další přímé odkazy z WGMods na samostatné řádky.
+          urls = [
+              "https://wgmods.net/7413/",
+          ]
+          webhook = os.environ.get("DISCORD_WEBHOOK_URL", "")
+          if not re.fullmatch(r"https://discord\.com/api/webhooks/\d+/[\w-]+/?", webhook):
+              raise SystemExit("V GitHub Secrets nastav DISCORD_WEBHOOK_URL.")
+
+          state_file = Path(".wgmods-state.json")
+          state = json.loads(state_file.read_text()) if state_file.exists() else {}
+          def field(text, label):
+              match = re.search(rf"(?im)^{label}:[ \t]*(?:\n[ \t]*)?([^\n]+)", text)
+              if not match or not match[1].strip() or match[1].strip().endswith(":"):
+                  raise ValueError(f"Chybí pole {label}")
+              return match[1].strip()
+
+          failed = False
+          with sync_playwright() as playwright:
+              browser = playwright.chromium.launch()
+              context = browser.new_context(locale="en-US")
+              page = context.new_page()
+              for url in dict.fromkeys(urls):
+                  if not re.fullmatch(r"https://wgmods\.net/\d+/", url):
+                      print(f"Neplatný přímý odkaz na WGMods: {url}")
+                      failed = True
+                      continue
+                  try:
+                      response = page.goto(url, wait_until="domcontentloaded", timeout=25000)
+                      if not response or not response.ok:
+                          raise ValueError("Stránka se nenačetla")
+                      page.get_by_text("MOD VERSION:", exact=True).first.wait_for(timeout=20000)
+                      title = page.locator("#app h1").first.inner_text(timeout=5000).strip()
+                      body = page.locator("#app").inner_text(timeout=5000)
+                      current = [field(body, "MOD VERSION"), field(body, "UPDATED")]
+                      print(f"{title} | Verze {current[0]} | Aktualizace {current[1]}")
+                  except (Error, ValueError):
+                      print(f"Nepodařilo se přečíst verzi a datum: {url}")
+                      failed = True
+                      continue
+                  previous = state.get(url)
+                  if previous and previous != current:
+                      message = (
+                          f"🛠️ **{title}**\n"
+                          f"Verze: {previous[0]} → {current[0]}\n"
+                          f"Aktualizace na WGMods: {current[1]}\n{url}"
+                      )
+                      payload = json.dumps({
+                          "content": message,
+                          "allowed_mentions": {"parse": []},
+                      }).encode()
+                      try:
+                          with urlopen(Request(webhook, data=payload, headers={
+                              "Content-Type": "application/json",
+                              "User-Agent": "WGModsMonitor/1.0",
+                          }), timeout=20):
+                              pass
+                      except (URLError, TimeoutError):
+                          print(f"Discord zprávu nepřijal: {url}")
+                          failed = True
+                          continue
+                  state[url] = current
+              browser.close()
+          if state:
+              state_file.write_text(json.dumps(state, indent=2, ensure_ascii=False) + "\n")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print(f"failed={str(failed).lower()}", file=output)
+          PY
+      - name: Save known versions
+        run: |
+          if [ -f .wgmods-state.json ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add .wgmods-state.json
+            if ! git diff --cached --quiet; then
+              git commit -m "Update WGMods versions"
+              git push
+            fi
+          fi
+      - name: Report failed checks
+        if: steps.monitor.outputs.failed == 'true'
+        run: exit 1
